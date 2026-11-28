@@ -14915,9 +14915,21 @@ st.markdown("""
     .block-container {max-width: 1240px; padding-top: 2.4rem; padding-bottom: 3rem;}
     [data-testid="stSidebar"] {border-right: 1px solid rgba(100,116,139,.22);}
     [data-testid="stSidebar"] [data-testid="stSidebarContent"] {padding-top: 1rem;}
-    [data-testid="stMetric"] {border: 1px solid rgba(100,116,139,.23); border-radius: 15px;
-        padding: 16px 17px; min-height: 116px; background: var(--secondary-background-color, #f7f9fc);}
+    /* Complete foreground/background pairs: readable in Streamlit light and dark themes.
+       Do not combine a fixed light background with inherited theme text colors.
+       Native metric descendants receive their own colors, so target them explicitly. */
+    [data-testid="stMetric"] {border: 1px solid #dce5ed; border-radius: 15px;
+        padding: 16px 17px; min-height: 116px;
+        background: #f7f9fc !important; color: #172d40 !important;}
     [data-testid="stMetricValue"] {font-variant-numeric: tabular-nums; font-size: clamp(1.05rem, 1.8vw, 1.7rem);}
+    [data-testid="stMetric"] [data-testid="stMetricValue"],
+    [data-testid="stMetric"] [data-testid="stMetricValue"] * {
+        color: #172d40 !important;
+    }
+    [data-testid="stMetric"] [data-testid="stMetricLabel"],
+    [data-testid="stMetric"] [data-testid="stMetricLabel"] * {
+        color: #476173 !important;
+    }
     [data-testid="stMetricLabel"] p {font-size: .83rem; font-weight: 600;}
     [data-testid="stTabs"] [data-baseweb="tab-list"] {gap: 9px; flex-wrap: wrap;}
     [data-testid="stTabs"] [data-baseweb="tab"] {height: 48px; padding: 0 12px; font-weight: 650;}
@@ -14949,8 +14961,8 @@ st.markdown("""
     .cv-card-main .cv-card-foot {color:#b1d2d8;}
     .cv-risk-low {color:#047857;} .cv-risk-medium {color:#a16207;} .cv-risk-high {color:#b45309;}
     .cv-carline {font-weight:750; font-size:1.35rem; letter-spacing:-.025em; margin:4px 0 2px;}
-    .cv-note {font-size:.79rem; color:var(--text-color,#475569); opacity:.8; line-height:1.5; margin:8px 0 15px;}
-    .cv-foot {border-top:1px solid rgba(100,116,139,.25); padding-top:18px; margin-top:26px; font-size:.76rem; color:var(--text-color,#64748b); opacity:.75;}
+    .cv-note {font-size:.79rem; color:inherit; opacity:.85; line-height:1.5; margin:8px 0 15px;}
+    .cv-foot {border-top:1px solid rgba(100,116,139,.25); padding-top:18px; margin-top:26px; font-size:.76rem; color:inherit; opacity:.85;}
     @media(max-width: 1050px) {.cv-results {grid-template-columns:repeat(2,minmax(0,1fr));}}
     @media(max-width: 650px) {.cv-hero {padding:26px 24px 22px; display:block;}
         .cv-art {width:100%; max-width:420px; margin:25px auto 4px;}
@@ -15162,7 +15174,7 @@ else:
     st.caption("Model estimate anchored to the 2024 Q3 observed-price dataset; not a live market quote.")
 with st.expander("How to read this estimate", expanded=False):
     st.write(f"Projection method: 2024 Q3 base model value × (1 - annual depreciation rate)^{projection_years}. Depreciation source: {depr_source}.")
-    st.write("The estimated range is illustrative, not a calibrated prediction interval. Vehicle condition, mileage, service record and accident history are not included. This is a research prototype, not a commercial appraisal.")
+    st.write("The estimated range is illustrative, not a calibrated prediction interval. Vehicle condition, mileage, service record and accident history are not included.")
 
 st.divider()
 
