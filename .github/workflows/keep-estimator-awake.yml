@@ -1,0 +1,202 @@
+name: Keep estimator awake
+
+"on":
+  schedule:
+    # UTC; Asia/Phnom_Penh 03:17, 07:17, 11:17, 15:17, 19:17, 23:17.
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: estimator-browser-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Playwright and Chromium
+        run: |
+          python -m pip install playwright==1.65.2
+          python -m playwright install --with-deps chromium
+      - name: Open and verify the rendered estimator
+        shell: bash
+        run: |
+          python - <<'PY'
+          """Read the public estimator UI; optionally use its normal wake button once."""
+
+          from __future__ import annotations
+
+          import json
+          import re
+          import sys
+          import time
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          from playwright.sync_api import Error as PlaywrightError
+          from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+          from playwright.sync_api import sync_playwright
+
+
+          APP_URL = "https://find-your-car-price.streamlit.app/"
+          TITLE = "Cambodia Used Car Residual Value Estimator"
+          ESTIMATED_RESULT = re.compile(
+              r"Estimated\s+(?P<year>\d{4})\s+value\s+(?P<amount>\$\s*\d[\d,]*(?:\.\d{2})?)",
+              re.IGNORECASE,
+          )
+          MAX_WAIT_SECONDS = 300
+          POLL_SECONDS = 5
+          OUTPUT = Path("artifacts")
+          WAKE_BUTTON = re.compile(
+              r"^(?:Yes, get this app back up!?|Wake up(?: this app)?|Wake (?:this )?app(?: up)?)$",
+              re.IGNORECASE,
+          )
+
+
+          def utc_now() -> str:
+              return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+          def first_visible(locator):
+              for index in range(locator.count()):
+                  candidate = locator.nth(index)
+                  if candidate.is_visible():
+                      return candidate
+              return None
+
+
+          def inspect_frame(frame) -> dict:
+              """Require input controls and their rendered estimate in the same frame."""
+              checks = {
+                  "title": first_visible(frame.get_by_role("heading", level=1, name=TITLE, exact=True)) is not None,
+                  "brand_combobox": first_visible(frame.get_by_role("combobox", name="Brand", exact=True)) is not None,
+                  "model_combobox": first_visible(frame.get_by_role("combobox", name="Model", exact=True)) is not None,
+                  "car_year_slider": first_visible(frame.get_by_role("slider", name=re.compile(r"\bCar\s*Year\b", re.IGNORECASE))) is not None,
+              }
+              match = None
+              if all(checks.values()):
+                  # inner_text reads rendered text. Require the currency amount immediately
+                  # after the estimate label, never an unrelated base value or range.
+                  rendered_text = frame.locator("body").inner_text(timeout=1000)
+                  match = ESTIMATED_RESULT.search(rendered_text)
+              checks["estimated_currency_result"] = match is not None
+              return {
+                  "frame_url": frame.url,
+                  "checks": checks,
+                  "valuation_year": match.group("year") if match else None,
+                  "amount": match.group("amount") if match else None,
+                  "matched_result_text": match.group(0) if match else None,
+                  "ready": all(checks.values()),
+              }
+
+
+          def main() -> int:
+              OUTPUT.mkdir(parents=True, exist_ok=True)
+              started = time.monotonic()
+              status = {
+                  "target_url": APP_URL,
+                  "started_at_utc": utc_now(),
+                  "status": "failed",
+                  "wake_attempted": False,
+                  "wake_clicked": False,
+                  "last_frame_checks": [],
+                  "screenshot": None,
+              }
+              try:
+                  with sync_playwright() as playwright:
+                      browser = playwright.chromium.launch(headless=True)
+                      page = None
+                      try:
+                          context = browser.new_context(viewport={"width": 1440, "height": 1080})
+                          page = context.new_page()
+                          page.set_default_timeout(1500)
+                          deadline = time.monotonic() + MAX_WAIT_SECONDS
+                          try:
+                              page.goto(APP_URL, wait_until="domcontentloaded", timeout=30000)
+                          except PlaywrightTimeoutError:
+                              # Streamlit can still finish starting after navigation times out.
+                              status["navigation_warning"] = "Initial navigation exceeded 30 seconds."
+
+                          while time.monotonic() < deadline:
+                              observations = []
+                              # The application may be inside /~/+/; inspect fresh frames each pass.
+                              for frame in page.frames:
+                                  try:
+                                      observation = inspect_frame(frame)
+                                  except PlaywrightError as error:
+                                      observations.append({"frame_url": frame.url, "transient_error": str(error)[:500]})
+                                      continue
+                                  observations.append(observation)
+                                  if observation["ready"]:
+                                      status["status"] = "passed"
+                                      status["matched_frame"] = observation
+                                      break
+                              status["last_frame_checks"] = observations
+                              if status["status"] == "passed":
+                                  break
+
+                              if not status["wake_attempted"]:
+                                  for frame in page.frames:
+                                      if time.monotonic() >= deadline:
+                                          break
+                                      try:
+                                          button = first_visible(frame.get_by_role("button", name=WAKE_BUTTON))
+                                          if button is None:
+                                              continue
+                                          # Mark before clicking: never retry an uncertain click.
+                                          status["wake_attempted"] = True
+                                          status["wake_frame_url"] = frame.url
+                                          remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+                                          button.click(timeout=min(5000, remaining_ms))
+                                          status["wake_clicked"] = True
+                                      except PlaywrightError as error:
+                                          status["wake_error"] = str(error)[:500]
+                                      if status["wake_attempted"]:
+                                          break
+
+                              remaining = deadline - time.monotonic()
+                              if remaining > 0:
+                                  page.wait_for_timeout(min(POLL_SECONDS, remaining) * 1000)
+
+                          if status["status"] != "passed":
+                              raise RuntimeError("App title, input controls, and monetary result were not visible in the same frame within 5 minutes.")
+                      finally:
+                          if page is not None:
+                              status["final_page_url"] = page.url
+                              try:
+                                  page.screenshot(path=str(OUTPUT / "estimator.png"), full_page=True, timeout=10000)
+                                  status["screenshot"] = "estimator.png"
+                              except PlaywrightError as error:
+                                  status["screenshot_error"] = str(error)[:500]
+                          browser.close()
+              except Exception as error:
+                  status["status"] = "failed"
+                  status["error"] = f"{type(error).__name__}: {error}"
+              finally:
+                  status["finished_at_utc"] = utc_now()
+                  status["elapsed_seconds"] = round(time.monotonic() - started, 2)
+                  (OUTPUT / "status.json").write_text(
+                      json.dumps(status, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                  )
+                  print(json.dumps(status, ensure_ascii=False, indent=2))
+              return 0 if status["status"] == "passed" else 1
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PY
+      - name: Save screenshot and status
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: estimator-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/
+          retention-days: 3
+          if-no-files-found: warn
